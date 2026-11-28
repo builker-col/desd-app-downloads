@@ -1,0 +1,59 @@
+name: Publish DESD installers
+
+on:
+  push:
+    branches:
+      - 'publish/v*/**'
+    paths:
+      - 'packages/**'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rebuild and verify installers
+        shell: bash
+        run: |
+          ref="${GITHUB_REF_NAME#publish/}"
+          tag="${ref%%/*}"
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          version="${tag#v}"
+          mkdir dist
+          for name in "DESD_App_Setup_${version}_x64.exe" "DESD_App_${version}_macOS.dmg" \
+            "desd-app_${version}_amd64.deb" desd_app-windows-x64.zip desd_app-linux-x64.tar.gz; do
+            cat "packages/$name"/part-* > "dist/$name"
+          done
+          cd dist
+          sha256sum --strict --check ../packages/SHA256SUMS
+      - name: Publish verified installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if release="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null)"; then
+            if jq -e '.isDraft' <<< "$release" > /dev/null; then
+              gh release upload "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+            else
+              for asset in dist/*; do
+                jq -e --arg name "${asset#dist/}" '.assets[] | select(.name == $name)' <<< "$release" > /dev/null
+              done
+            fi
+          else
+            gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+              --target "$DEFAULT_BRANCH" --title "DESD App $RELEASE_TAG" \
+              --notes "Instaladores de DESD App $RELEASE_TAG."
+          fi
+      - name: Remove temporary upload branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME" --silent
